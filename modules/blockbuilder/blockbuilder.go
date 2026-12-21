@@ -58,6 +58,12 @@ var (
 		Name:      "fetch_records_total",
 		Help:      "Total number of records fetched from Kafka",
 	}, []string{"partition"})
+	metricStalledCycles = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "tempo",
+		Subsystem: "block_builder",
+		Name:      "stalled_cycles_total",
+		Help:      "Number of consume cycles that ended with zero consumed records despite unprocessed messages in the partition. A climbing value indicates the consumer is stalled (see grafana/tempo#8639), not caught up.",
+	}, []string{"partition"})
 	metricConsumeCycleDuration = promauto.NewHistogram(prometheus.HistogramOpts{
 		Namespace:                   "tempo",
 		Subsystem:                   "block_builder",
@@ -475,6 +481,35 @@ outer:
 			"start_offset", startOffset,
 		)
 		span.AddEvent("no data")
+
+		// A poll that returns no buffered records is only "caught up" if
+		// there are no unprocessed records left in the partition. If the
+		// end offset is ahead of the committed offset, the consumer is
+		// stalled (e.g. fetch responses too large to finish streaming
+		// within the poll timeout) and must not be reported as lag 0 -
+		// a stalled consumer is otherwise indistinguishable from a
+		// caught-up one (see grafana/tempo#8639).
+		if ps.endOffset > 0 && ps.commitOffset != ps.endOffset {
+			var unprocessed int64
+			if ps.commitOffset >= 0 {
+				unprocessed = ps.endOffset - ps.commitOffset
+			} else {
+				// No committed offset: everything in the partition is unprocessed.
+				unprocessed = ps.endOffset
+			}
+			level.Warn(b.logger).Log(
+				"msg", "no records consumed despite unprocessed messages in partition: consumer is stalled, not caught up",
+				"partition", ps.partition,
+				"commit_offset", ps.commitOffset,
+				"end_offset", ps.endOffset,
+				"unprocessed_records", unprocessed,
+			)
+			ingest.SetPartitionLag(group, ps.partition, unprocessed)
+			metricStalledCycles.WithLabelValues(partLabel).Inc()
+			span.AddEvent("stalled cycle")
+			return time.Now(), commitOffsetAtEnd, nil
+		}
+
 		// No data means we are caught up
 		ingest.SetPartitionLagSeconds(group, ps.partition, 0)
 		return time.Now(), commitOffsetAtEnd, nil

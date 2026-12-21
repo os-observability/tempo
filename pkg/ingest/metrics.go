@@ -120,6 +120,15 @@ func SetPartitionLagSeconds(group string, partition int32, lag time.Duration) {
 	metricPartitionLagSeconds.WithLabelValues(group, strconv.Itoa(int(partition))).Set(lag.Seconds())
 }
 
+// SetPartitionLag sets the record-based lag for a partition, overriding the
+// periodically auto-exported value. It lets a caller report the lag
+// synchronously at points where the periodic export would lie - e.g. when a
+// consume cycle ends without records despite unprocessed messages in the
+// partition (see grafana/tempo#8639).
+func SetPartitionLag(group string, partition int32, lag int64) {
+	metricPartitionLag.WithLabelValues(group, strconv.Itoa(int(partition))).Set(float64(lag))
+}
+
 // ResetLagMetricsForRevokedPartitions should be called when a partition is revoked to prevent
 // exporting stale metrics for partitions that the application no longer owns.
 func ResetLagMetricsForRevokedPartitions(group string, partitions []int32) {
