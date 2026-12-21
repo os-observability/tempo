@@ -19,10 +19,15 @@ func newLogger(l log.Logger) *logger {
 }
 
 func (l *logger) Level() kgo.LogLevel {
-	// The Kafka client calls Level() to check whether debug level is enabled or not.
-	// To keep it simple, we always return Info, so the Kafka client will never try
-	// to log expensive debug messages.
-	return kgo.LogLevelInfo
+	// The Kafka client calls Level() to check whether debug logging is enabled.
+	// Reporting Info here made franz-go drop all of its internal debug
+	// diagnostics (offset-load lifecycle, fetch lifecycle, metadata handling)
+	// before they ever reached our go-kit logger, which made the Kafka
+	// consumer impossible to debug even when running with -log.level=debug
+	// (see grafana/tempo#8639). Report Debug and let go-kit's level filter
+	// decide what actually gets emitted: at log level info the debug messages
+	// are filtered out by the go-kit filter, at debug they flow through.
+	return kgo.LogLevelDebug
 }
 
 func (l *logger) Log(lev kgo.LogLevel, msg string, keyvals ...any) {

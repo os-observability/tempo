@@ -17,7 +17,19 @@ import (
 
 // NewReaderClient returns the kgo.Client that should be used by the Reader.
 func NewReaderClient(kafkaCfg KafkaConfig, metrics *kprom.Metrics, logger log.Logger, opts ...kgo.Opt) (*kgo.Client, error) {
-	const fetchMaxBytes = 100_000_000
+	// The fetch response size must be small enough that a single response can
+	// be fully read well within the consumer's poll timeout (10s in the
+	// block-builder's consumePartition loop). With large responses (e.g. a
+	// 50MB response against a multi-hundred-MB backlog), the read does not
+	// finish before PollFetches' context deadline; the deadline is treated as
+	// "no data", the partition is unassigned, the in-flight read is canceled
+	// and ALL partially transferred records are discarded. The consumer then
+	// re-seeks to the same offset next cycle and stalls forever (see
+	// grafana/tempo#8639). Bounding the response to 10MB per partition keeps
+	// every poll fast (~1-2s including broker-side build time), letting the
+	// caller's poll loop iterate repeatedly and drain a large backlog.
+	const fetchMaxBytes = 20_000_000
+	const fetchMaxPartitionBytes = 10_000_000
 
 	commonOpts, err := commonKafkaClientOptions(kafkaCfg, metrics, logger)
 	if err != nil {
@@ -29,7 +41,7 @@ func NewReaderClient(kafkaCfg KafkaConfig, metrics *kprom.Metrics, logger log.Lo
 		kgo.FetchMinBytes(1),
 		kgo.FetchMaxBytes(fetchMaxBytes),
 		kgo.FetchMaxWait(5*time.Second),
-		kgo.FetchMaxPartitionBytes(50_000_000),
+		kgo.FetchMaxPartitionBytes(fetchMaxPartitionBytes),
 
 		// BrokerMaxReadBytes sets the maximum response size that can be read from
 		// Kafka. This is a safety measure to avoid OOMing on invalid responses.
